@@ -4,7 +4,7 @@
 
 local Core = {}
 
-Core.VERSION = "0.1.0"
+Core.VERSION = "0.1.1"
 Core.SEVERITIES = { "critical", "high", "medium", "low" }
 Core.CATEGORY_LABELS = {
 	backdoor = "Backdoor",
@@ -21,6 +21,7 @@ export type Record = {
 	parentPath: string?,
 	parentClassName: string?,
 	source: string?,
+	values: { { name: string, className: string, value: string } }?,
 }
 
 export type Finding = {
@@ -73,6 +74,24 @@ local RULES: { [string]: Rule } = {
 		severity = "low",
 		category = "backdoor",
 		recommendation = "Prefer a literal module path so reviewers can trace the dependency.",
+	},
+	["value-require"] = {
+		title = "Module ID hidden in an object value",
+		severity = "critical",
+		category = "backdoor",
+		recommendation = "Remove the payload object and load a fixed, reviewed module instead.",
+	},
+	["homoglyph-script-name"] = {
+		title = "Script name uses lookalike characters",
+		severity = "high",
+		category = "backdoor",
+		recommendation = "Rename the script and inspect it; mixed alphabets hide malicious files in Explorer.",
+	},
+	["script-payload-value"] = {
+		title = "Script stores a hidden asset payload",
+		severity = "critical",
+		category = "backdoor",
+		recommendation = "Delete the value and the script that reads it. Audit the asset before loading it.",
 	},
 	["asset-load"] = {
 		title = "Runtime asset injection",
@@ -664,7 +683,39 @@ local function scanPatterns(
 			)
 		elseif value == "require" and isCall and not isDefinition then
 			local argument = tokens[index + 2]
-			if argument and argument.kind == "number" then
+			local hasChildLookup = false
+			local hasValue = false
+			local depth = 0
+			local limit = math.min(index + 22, #tokens)
+			for cursor = index + 2, limit do
+				local candidate = tokens[cursor]
+				if candidate.value == "(" then
+					depth += 1
+				elseif candidate.value == ")" then
+					if depth == 0 then
+						break
+					end
+					depth -= 1
+				elseif candidate.kind == "name" then
+					if candidate.value == "WaitForChild" or candidate.value == "FindFirstChild" then
+						hasChildLookup = true
+					elseif candidate.value == "Value" and hasChildLookup then
+						hasValue = true
+					end
+				end
+			end
+			if hasChildLookup and hasValue then
+				addFinding(
+					findings,
+					seen,
+					path,
+					lines,
+					ignored,
+					"value-require",
+					token.line,
+					"`require` reads a module ID from a child object's `.Value`. The payload is hidden from a source review."
+				)
+			elseif argument and argument.kind == "number" then
 				addFinding(
 					findings,
 					seen,
@@ -1332,6 +1383,20 @@ local function inUnsafeRemoteParent(parentPath: string?): boolean
 	return false
 end
 
+local function hasMixedAlphabet(name: string): boolean
+	local asciiLetter = false
+	local nonAsciiByte = false
+	for index = 1, #name do
+		local byte = string.byte(name, index)
+		if byte >= 128 then
+			nonAsciiByte = true
+		elseif (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) then
+			asciiLetter = true
+		end
+	end
+	return asciiLetter and nonAsciiByte
+end
+
 local function scanMetadata(
 	record: Record,
 	path: string,
@@ -1374,6 +1439,49 @@ local function scanMetadata(
 			)
 		end
 	elseif SCRIPT_CLASSES_META[className] then
+		if hasMixedAlphabet(record.name or "") then
+			addFinding(
+				findings,
+				seen,
+				path,
+				lines,
+				ignored,
+				"homoglyph-script-name",
+				0,
+				"Script name mixes Latin and non-Latin characters. It can impersonate a legitimate file in Explorer.",
+				path .. "  ·  " .. (record.name or "")
+			)
+		end
+		if record.values then
+			for _, entry in ipairs(record.values) do
+				local numericValue = tonumber(entry.value)
+				if entry.className == "NumberPose" and numericValue and numericValue >= 1000 then
+					addFinding(
+						findings,
+						seen,
+						path,
+						lines,
+						ignored,
+						"script-payload-value",
+						0,
+						"Child `"
+							.. entry.className
+							.. " "
+							.. entry.name
+							.. "` stores asset ID `"
+							.. entry.value
+							.. "`. Hidden module loads read exactly this pattern.",
+						path
+							.. "  ·  "
+							.. entry.className
+							.. " "
+							.. entry.name
+							.. " = "
+							.. entry.value
+					)
+				end
+			end
+		end
 		local part = hasPart(lowerName, SUSPICIOUS_SCRIPT_PARTS)
 		if part then
 			addFinding(
@@ -1594,78 +1702,42 @@ local function addHover(instance, baseColor, hoverColor)
 	end)
 end
 
-local function bar(parent, x, y, width, height, color, rotation)
-	return create("Frame", {
-		BackgroundColor3 = color,
-		BorderSizePixel = 0,
-		Position = UDim2.fromOffset(x, y),
-		Size = UDim2.fromOffset(width, height),
-		Rotation = rotation or 0,
-		Parent = parent,
-	})
-end
+local ContentProvider = game:GetService("ContentProvider")
 
-local function gateMark(parent, position, size, color)
-	local mark = create("Frame", {
-		BackgroundTransparency = 1,
-		Position = position,
-		Size = UDim2.fromOffset(size, size),
-		Parent = parent,
-	})
-	local unit = size / 20
-	bar(mark, 3 * unit, 3 * unit, 2 * unit, 14 * unit, color)
-	bar(mark, 15 * unit, 3 * unit, 2 * unit, 14 * unit, color)
-	bar(mark, 3 * unit, 3 * unit, 14 * unit, 2 * unit, color)
-	bar(mark, 3 * unit, 15 * unit, 14 * unit, 2 * unit, color)
-	return mark
-end
+local ICON = {
+	shieldCheck = "rbxassetid://11419712454",
+	shield = "rbxassetid://11419715564",
+	search = "rbxassetid://11293977875",
+	upload = "rbxassetid://11422139020",
+	close = "rbxassetid://11293981586",
+}
 
-local function searchIcon(parent, position, size, color)
-	local icon = create("Frame", {
-		BackgroundTransparency = 1,
-		Position = position,
-		Size = UDim2.fromOffset(size, size),
-		Parent = parent,
-	})
-	local circle = create("Frame", {
+local iconInstances = {}
+
+local function icon(parent, position, size, assetId, color)
+	local image = create("ImageLabel", {
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		Position = UDim2.fromOffset(size * 0.08, size * 0.08),
-		Size = UDim2.fromOffset(size * 0.58, size * 0.58),
-		Parent = icon,
-	})
-	create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = circle })
-	create("UIStroke", { Color = color, Thickness = 1.5, Parent = circle })
-	bar(icon, size * 0.6, size * 0.64, size * 0.3, 1.5, color, -45)
-	return icon
-end
-
-local function exportIcon(parent, position, size, color)
-	local icon = create("Frame", {
-		BackgroundTransparency = 1,
+		Image = assetId,
+		ImageColor3 = color,
 		Position = position,
+		ScaleType = Enum.ScaleType.Fit,
 		Size = UDim2.fromOffset(size, size),
 		Parent = parent,
 	})
-	bar(icon, size * 0.5 - 0.75, size * 0.16, 1.5, size * 0.46, color)
-	bar(icon, size * 0.28, size * 0.3, size * 0.24, 1.5, color, 45)
-	bar(icon, size * 0.62, size * 0.3, size * 0.24, 1.5, color, -45)
-	bar(icon, size * 0.12, size * 0.74, size * 0.76, 1.5, color)
-	bar(icon, size * 0.12, size * 0.58, 1.5, size * 0.17, color)
-	bar(icon, size * 0.88, size * 0.58, 1.5, size * 0.17, color)
-	return icon
+	table.insert(iconInstances, image)
+	return image
 end
 
-local function closeIcon(parent, position, size, color)
-	local icon = create("Frame", {
-		BackgroundTransparency = 1,
-		Position = position,
-		Size = UDim2.fromOffset(size, size),
-		Parent = parent,
-	})
-	bar(icon, size * 0.5 - 0.75, 0, 1.5, size, color, 45)
-	bar(icon, size * 0.5 - 0.75, 0, 1.5, size, color, -45)
-	return icon
+local function preloadIcons()
+	task.spawn(function()
+		pcall(function()
+			ContentProvider:PreloadAsync(iconInstances)
+		end)
+		for _, image in ipairs(iconInstances) do
+			image.Image = image.Image
+		end
+	end)
 end
 
 local widgetInfo =
@@ -1697,6 +1769,11 @@ local root = create("Frame", {
 	Size = UDim2.fromScale(1, 1),
 	Parent = widget,
 })
+create("UIGradient", {
+	Color = ColorSequence.new(COLOR.bg, Color3.fromRGB(24, 26, 30)),
+	Rotation = 90,
+	Parent = root,
+})
 
 local header = create("Frame", {
 	BackgroundTransparency = 1,
@@ -1706,14 +1783,14 @@ local header = create("Frame", {
 })
 
 local logo = create("Frame", {
-	BackgroundColor3 = COLOR.panel,
+	BackgroundColor3 = Color3.fromRGB(33, 38, 45),
 	BorderSizePixel = 0,
 	Position = UDim2.new(0, 0, 0, 0),
-	Size = UDim2.fromOffset(22, 22),
+	Size = UDim2.fromOffset(24, 24),
 	Parent = header,
 })
 create("UICorner", { CornerRadius = UDim.new(0, 6), Parent = logo })
-gateMark(logo, UDim2.fromOffset(2, 2), 18, COLOR.accent)
+icon(logo, UDim2.fromOffset(3, 3), 18, ICON.shieldCheck, COLOR.accent)
 
 label({
 	Text = "Postern",
@@ -1741,6 +1818,7 @@ local statusPill = create("Frame", {
 	Parent = header,
 })
 create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = statusPill })
+create("UIStroke", { Color = COLOR.line, Thickness = 1, Transparency = 0.35, Parent = statusPill })
 local statusDot = create("Frame", {
 	BackgroundColor3 = COLOR.ok,
 	BorderSizePixel = 0,
@@ -1784,7 +1862,14 @@ local scanButton = button({
 	Size = UDim2.new(0, 134, 1, 0),
 	Parent = action,
 })
-searchIcon(scanButton, UDim2.new(0, 13, 0, 10), 12, COLOR.bg)
+icon(scanButton, UDim2.new(0, 13, 0, 10), 12, ICON.search, COLOR.bg)
+create("UIStroke", {
+	Color = COLOR.accent:Lerp(COLOR.text, 0.35),
+	Thickness = 1,
+	Transparency = 0.55,
+	Parent = scanButton,
+})
+addHover(scanButton, COLOR.accent, COLOR.accent:Lerp(COLOR.text, 0.1))
 
 local lastScanLabel = label({
 	Text = "No scan yet",
@@ -1938,7 +2023,8 @@ local exportButton = button({
 	Size = UDim2.new(0, 100, 1, 0),
 	Parent = footer,
 })
-exportIcon(exportButton, UDim2.new(0, 9, 0, 5), 12, COLOR.muted)
+icon(exportButton, UDim2.new(0, 9, 0, 5), 12, ICON.upload, COLOR.muted)
+addHover(exportButton, COLOR.raised, COLOR.raised:Lerp(COLOR.text, 0.06))
 
 local exportOverlay = create("Frame", {
 	BackgroundColor3 = Color3.fromRGB(0, 0, 0),
@@ -2045,7 +2131,9 @@ local closeExportButton = button({
 	ZIndex = 22,
 	Parent = exportPanel,
 })
-closeIcon(closeExportButton, UDim2.new(0, 10, 0, 8), 10, COLOR.muted)
+icon(closeExportButton, UDim2.new(0, 10, 0, 8), 10, ICON.close, COLOR.muted)
+addHover(closeExportButton, COLOR.raised, COLOR.raised:Lerp(COLOR.text, 0.06))
+preloadIcons()
 
 local state = {
 	findings = {},
@@ -2080,6 +2168,21 @@ local function collectTargets()
 			end)
 			if ok and type(source) == "string" then
 				scriptCount += 1
+				local values = {}
+				for _, child in ipairs(instance:GetChildren()) do
+					if child:IsA("ValueBase") or child.ClassName == "NumberPose" then
+						local valueOk, value = pcall(function()
+							return child.Value
+						end)
+						if valueOk then
+							values[#values + 1] = {
+								name = child.Name,
+								className = child.ClassName,
+								value = tostring(value),
+							}
+						end
+					end
+				end
 				targets[#targets + 1] = {
 					instance = instance,
 					path = pathOf(instance),
@@ -2088,6 +2191,7 @@ local function collectTargets()
 					parentPath = pathOf(instance.Parent),
 					parentClassName = if instance.Parent then instance.Parent.ClassName else "",
 					source = source,
+					values = values,
 				}
 			end
 		elseif

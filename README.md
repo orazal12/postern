@@ -26,7 +26,7 @@ To find the Plugins folder, open the Plugins tab in Studio and use **Plugins Fol
 | --- | --- |
 | Dynamic code | `loadstring`, `getfenv` / `setfenv`, indirect `require` |
 | Remote taint | A `RemoteEvent` or `RemoteFunction` argument reaching `require`, `loadstring`, `Instance.new`, `InsertService:LoadAsset`, `HttpService`, or `game:GetService` |
-| Backdoor patterns | Numeric module requires, runtime creation of `Script` / `LocalScript`, executor APIs, `debug` patching |
+| Backdoor patterns | Numeric module requires, module IDs read from child `.Value` objects, `NumberPose` payloads, lookalike script names, runtime creation of `Script` / `LocalScript`, executor APIs, `debug` patching |
 | Leaked secrets | Discord webhooks, Telegram bot URLs, `ROBLOSECURITY`, GitHub/npm/AWS/Slack/Google tokens, private keys |
 | Obfuscation | Long base64-like literals, `string.char` bytecode signatures, embedded Luau bytecode |
 | Hygiene | Privileged remote names, remotes in client-editable containers, suspicious script names |

@@ -102,6 +102,43 @@ cases[#cases + 1] = function()
 end
 
 cases[#cases + 1] = function()
+	local findings = scan('local Module = require(script:WaitForChild("Sync", 4).Value)\n', {
+		values = {
+			{ name = "Sync", className = "NumberPose", value = "122087326134127" },
+		},
+	})
+	expect(has(findings, "value-require"), "require of a child .Value should raise value-require")
+	expect(
+		has(findings, "script-payload-value"),
+		"NumberPose payload should raise script-payload-value"
+	)
+end
+
+cases[#cases + 1] = function()
+	local findings = scan("", {
+		path = "Workspace.Model.Pаckаgе",
+		name = "Pаckаgе",
+		className = "Script",
+	})
+	expect(
+		has(findings, "homoglyph-script-name"),
+		"mixed Latin/Cyrillic name should raise homoglyph-script-name"
+	)
+end
+
+cases[#cases + 1] = function()
+	local findings = scan("", {
+		path = "Workspace.Model.Package",
+		name = "Package",
+		className = "Script",
+	})
+	expect(
+		not has(findings, "homoglyph-script-name"),
+		"plain ASCII name should not raise homoglyph-script-name"
+	)
+end
+
+cases[#cases + 1] = function()
 	local findings = scan("", {
 		path = "ReplicatedStorage/SendAdmin",
 		name = "SendAdmin",

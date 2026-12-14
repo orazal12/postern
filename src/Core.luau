@@ -4,7 +4,7 @@
 
 local Core = {}
 
-Core.VERSION = "0.1.0"
+Core.VERSION = "0.1.1"
 Core.SEVERITIES = { "critical", "high", "medium", "low" }
 Core.CATEGORY_LABELS = {
 	backdoor = "Backdoor",
@@ -21,6 +21,7 @@ export type Record = {
 	parentPath: string?,
 	parentClassName: string?,
 	source: string?,
+	values: { { name: string, className: string, value: string } }?,
 }
 
 export type Finding = {
@@ -73,6 +74,24 @@ local RULES: { [string]: Rule } = {
 		severity = "low",
 		category = "backdoor",
 		recommendation = "Prefer a literal module path so reviewers can trace the dependency.",
+	},
+	["value-require"] = {
+		title = "Module ID hidden in an object value",
+		severity = "critical",
+		category = "backdoor",
+		recommendation = "Remove the payload object and load a fixed, reviewed module instead.",
+	},
+	["homoglyph-script-name"] = {
+		title = "Script name uses lookalike characters",
+		severity = "high",
+		category = "backdoor",
+		recommendation = "Rename the script and inspect it; mixed alphabets hide malicious files in Explorer.",
+	},
+	["script-payload-value"] = {
+		title = "Script stores a hidden asset payload",
+		severity = "critical",
+		category = "backdoor",
+		recommendation = "Delete the value and the script that reads it. Audit the asset before loading it.",
 	},
 	["asset-load"] = {
 		title = "Runtime asset injection",
@@ -664,7 +683,39 @@ local function scanPatterns(
 			)
 		elseif value == "require" and isCall and not isDefinition then
 			local argument = tokens[index + 2]
-			if argument and argument.kind == "number" then
+			local hasChildLookup = false
+			local hasValue = false
+			local depth = 0
+			local limit = math.min(index + 22, #tokens)
+			for cursor = index + 2, limit do
+				local candidate = tokens[cursor]
+				if candidate.value == "(" then
+					depth += 1
+				elseif candidate.value == ")" then
+					if depth == 0 then
+						break
+					end
+					depth -= 1
+				elseif candidate.kind == "name" then
+					if candidate.value == "WaitForChild" or candidate.value == "FindFirstChild" then
+						hasChildLookup = true
+					elseif candidate.value == "Value" and hasChildLookup then
+						hasValue = true
+					end
+				end
+			end
+			if hasChildLookup and hasValue then
+				addFinding(
+					findings,
+					seen,
+					path,
+					lines,
+					ignored,
+					"value-require",
+					token.line,
+					"`require` reads a module ID from a child object's `.Value`. The payload is hidden from a source review."
+				)
+			elseif argument and argument.kind == "number" then
 				addFinding(
 					findings,
 					seen,
@@ -1332,6 +1383,20 @@ local function inUnsafeRemoteParent(parentPath: string?): boolean
 	return false
 end
 
+local function hasMixedAlphabet(name: string): boolean
+	local asciiLetter = false
+	local nonAsciiByte = false
+	for index = 1, #name do
+		local byte = string.byte(name, index)
+		if byte >= 128 then
+			nonAsciiByte = true
+		elseif (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) then
+			asciiLetter = true
+		end
+	end
+	return asciiLetter and nonAsciiByte
+end
+
 local function scanMetadata(
 	record: Record,
 	path: string,
@@ -1374,6 +1439,49 @@ local function scanMetadata(
 			)
 		end
 	elseif SCRIPT_CLASSES_META[className] then
+		if hasMixedAlphabet(record.name or "") then
+			addFinding(
+				findings,
+				seen,
+				path,
+				lines,
+				ignored,
+				"homoglyph-script-name",
+				0,
+				"Script name mixes Latin and non-Latin characters. It can impersonate a legitimate file in Explorer.",
+				path .. "  ·  " .. (record.name or "")
+			)
+		end
+		if record.values then
+			for _, entry in ipairs(record.values) do
+				local numericValue = tonumber(entry.value)
+				if entry.className == "NumberPose" and numericValue and numericValue >= 1000 then
+					addFinding(
+						findings,
+						seen,
+						path,
+						lines,
+						ignored,
+						"script-payload-value",
+						0,
+						"Child `"
+							.. entry.className
+							.. " "
+							.. entry.name
+							.. "` stores asset ID `"
+							.. entry.value
+							.. "`. Hidden module loads read exactly this pattern.",
+						path
+							.. "  ·  "
+							.. entry.className
+							.. " "
+							.. entry.name
+							.. " = "
+							.. entry.value
+					)
+				end
+			end
+		end
 		local part = hasPart(lowerName, SUSPICIOUS_SCRIPT_PARTS)
 		if part then
 			addFinding(
