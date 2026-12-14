@@ -1,0 +1,7 @@
+*.rbxl
+*.rbxlx
+*.rbxm
+!dist/*.rbxm
+!dist/*.rbxmx
+.DS_Store
+Thumbs.db
