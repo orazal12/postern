@@ -618,6 +618,24 @@ local function collectTargets()
 					values = values,
 				}
 			end
+		elseif className == "Model" then
+			local modelScripts = {}
+			for _, descendant in ipairs(instance:GetDescendants()) do
+				if descendant:IsA("LuaSourceContainer") then
+					modelScripts[#modelScripts + 1] = descendant.Name
+				end
+			end
+			if #modelScripts > 0 then
+				targets[#targets + 1] = {
+					instance = instance,
+					path = pathOf(instance),
+					name = instance.Name,
+					className = className,
+					parentPath = pathOf(instance.Parent),
+					parentClassName = if instance.Parent then instance.Parent.ClassName else "",
+					modelScripts = modelScripts,
+				}
+			end
 		elseif
 			className == "RemoteEvent"
 			or className == "RemoteFunction"

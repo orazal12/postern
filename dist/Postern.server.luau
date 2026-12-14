@@ -4,7 +4,7 @@
 
 local Core = {}
 
-Core.VERSION = "0.1.1"
+Core.VERSION = "0.1.2"
 Core.SEVERITIES = { "critical", "high", "medium", "low" }
 Core.CATEGORY_LABELS = {
 	backdoor = "Backdoor",
@@ -22,6 +22,7 @@ export type Record = {
 	parentClassName: string?,
 	source: string?,
 	values: { { name: string, className: string, value: string } }?,
+	modelScripts: { string }?,
 }
 
 export type Finding = {
@@ -92,6 +93,12 @@ local RULES: { [string]: Rule } = {
 		severity = "critical",
 		category = "backdoor",
 		recommendation = "Delete the value and the script that reads it. Audit the asset before loading it.",
+	},
+	["emoji-model-with-scripts"] = {
+		title = "Emoji model contains scripts",
+		severity = "critical",
+		category = "backdoor",
+		recommendation = "Delete the model unless every script inside has been reviewed.",
 	},
 	["asset-load"] = {
 		title = "Runtime asset injection",
@@ -1397,6 +1404,25 @@ local function hasMixedAlphabet(name: string): boolean
 	return asciiLetter and nonAsciiByte
 end
 
+local function hasEmoji(name: string): boolean
+	for index = 1, #name do
+		local byte = string.byte(name, index)
+		if byte == 0xF0 and string.byte(name, index + 1) == 0x9F then
+			return true
+		end
+		if byte == 0xE2 then
+			local second = string.byte(name, index + 1)
+			if
+				second
+				and ((second >= 0x98 and second <= 0x9E) or (second >= 0xAC and second <= 0xAF))
+			then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 local function scanMetadata(
 	record: Record,
 	path: string,
@@ -1408,7 +1434,22 @@ local function scanMetadata(
 	local className = record.className or ""
 	local lowerName = string.lower(record.name or "")
 	local evidence = path .. " (" .. className .. ")"
-	if REMOTE_CLASSES[className] then
+	if className == "Model" then
+		local scripts = record.modelScripts
+		if scripts and #scripts > 0 and hasEmoji(record.name or "") then
+			addFinding(
+				findings,
+				seen,
+				path,
+				lines,
+				ignored,
+				"emoji-model-with-scripts",
+				0,
+				"Model name contains emoji and `" .. tostring(#scripts) .. "` script(s) inside.",
+				path .. "  ·  " .. table.concat(scripts, ", ")
+			)
+		end
+	elseif REMOTE_CLASSES[className] then
 		local part = hasPart(lowerName, SUSPICIOUS_REMOTE_PARTS)
 		if part then
 			addFinding(
@@ -2192,6 +2233,24 @@ local function collectTargets()
 					parentClassName = if instance.Parent then instance.Parent.ClassName else "",
 					source = source,
 					values = values,
+				}
+			end
+		elseif className == "Model" then
+			local modelScripts = {}
+			for _, descendant in ipairs(instance:GetDescendants()) do
+				if descendant:IsA("LuaSourceContainer") then
+					modelScripts[#modelScripts + 1] = descendant.Name
+				end
+			end
+			if #modelScripts > 0 then
+				targets[#targets + 1] = {
+					instance = instance,
+					path = pathOf(instance),
+					name = instance.Name,
+					className = className,
+					parentPath = pathOf(instance.Parent),
+					parentClassName = if instance.Parent then instance.Parent.ClassName else "",
+					modelScripts = modelScripts,
 				}
 			end
 		elseif

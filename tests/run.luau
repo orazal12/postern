@@ -140,6 +140,45 @@ end
 
 cases[#cases + 1] = function()
 	local findings = scan("", {
+		path = "Workspace.🚀 Free Model",
+		name = "🚀 Free Model",
+		className = "Model",
+		modelScripts = { "Backdoor" },
+	})
+	expect(
+		has(findings, "emoji-model-with-scripts"),
+		"emoji model with scripts should raise emoji-model-with-scripts"
+	)
+end
+
+cases[#cases + 1] = function()
+	local findings = scan("", {
+		path = "Workspace.🚀 Empty",
+		name = "🚀 Empty",
+		className = "Model",
+		modelScripts = {},
+	})
+	expect(
+		not has(findings, "emoji-model-with-scripts"),
+		"emoji model without scripts should not raise emoji-model-with-scripts"
+	)
+end
+
+cases[#cases + 1] = function()
+	local findings = scan("", {
+		path = "Workspace.Plain Model",
+		name = "Plain Model",
+		className = "Model",
+		modelScripts = { "Thing" },
+	})
+	expect(
+		not has(findings, "emoji-model-with-scripts"),
+		"ASCII model with scripts should not raise emoji-model-with-scripts"
+	)
+end
+
+cases[#cases + 1] = function()
+	local findings = scan("", {
 		path = "ReplicatedStorage/SendAdmin",
 		name = "SendAdmin",
 		className = "RemoteEvent",
